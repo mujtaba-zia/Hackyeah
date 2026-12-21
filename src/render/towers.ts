@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import type { RunResult, Tower } from "../../shared/types";
-import type { RenderAssets } from "./assets";
+import { DARK_BEACONS, type RenderAssets } from "./assets";
 import { BatchSet, ModelBatch, type BatchHit } from "./batch";
 import { hashString, seededRange } from "./hash";
 import type { KitModel } from "./kit";
@@ -39,8 +39,6 @@ const BEAM_HEIGHT = 13;
 const BEAM_WIDTH = 0.5;
 /** A beam never gets thinner on screen than this many pixels, so it shows from any distance. */
 const BEAM_MIN_PIXELS = 5;
-/** Lights too dim to be worth a glow. */
-const NO_GLOW: Partial<Record<RunResult, true>> = { none: true, cancelled: true };
 
 type Variant = `${KitModel}|${RunResult}`;
 
@@ -96,7 +94,7 @@ export class TowerLayer {
       const model = TowerLayer.modelFor(tower);
       this.matrix.makeTranslation(tower.position.x, GROUND_LIFT, tower.position.z);
       this.models.add(`${model}|${tower.status}`, tower.id, this.matrix);
-      if (!NO_GLOW[tower.status]) {
+      if (!DARK_BEACONS[tower.status]) {
         const beacon = this.assets.kit.beaconCentre(model);
         this.lights.push({
           x: tower.position.x + beacon.x,

@@ -28,6 +28,8 @@ export interface WorldView {
   /** Tells the view which part of the canvas panels cover, so `fit` and `focusOn` centre in the rest. */
   setInsets(insets: ViewInsets): void;
   setReducedMotion(on: boolean): void;
+  /** Lets night fall, or day break. */
+  setNight(on: boolean): void;
   resize(): void;
   dispose(): void;
 }

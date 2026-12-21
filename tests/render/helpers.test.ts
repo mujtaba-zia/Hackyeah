@@ -1,10 +1,13 @@
+import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import { ISLAND_USABLE } from "../../shared/geometry";
 import type { Bridge, Island } from "../../shared/types";
 import { CameraRig } from "../../src/render/camera";
 import { reconcileById } from "../../src/render/diff";
+import { placeGrass } from "../../src/render/grass";
 import { shoreShare } from "../../src/render/islands";
 import { placeScenery } from "../../src/render/scenery";
+import { installWorldShading } from "../../src/render/shading";
 import { selectWaterfallEdges } from "../../src/render/waterfalls";
 
 describe("waterfall edge selection", () => {
@@ -74,6 +77,45 @@ describe("seeded scenery", () => {
       if (kind === "tree") expect(depth > 0 && Math.abs(across) < 3.6).toBe(false);
     }
     expect(placeScenery(island, reservations)).toEqual(placements);
+  });
+});
+
+describe("lawn", () => {
+  it("grows on open ground only: inside the shore, and off the plaza, the buildings and the footpaths", () => {
+    const island: Island = { id: "district", kind: "district", origin: { x: 0, z: 0 }, size: { x: 22, z: 22 }, seed: 847 };
+    const clearings = {
+      discs: [
+        { x: 11, z: 11, radius: 3.6 },
+        { x: 7, z: 7, radius: 2 },
+      ],
+      paths: [{ from: { x: 11, z: 14 }, to: { x: 11, z: 19 }, width: 0.8 }],
+    };
+    const lawn = placeGrass(island, clearings);
+
+    expect(lawn.shades.length).toBeGreaterThan(2000);
+    expect(lawn.tufts.length).toBe(lawn.shades.length * 4);
+    for (let tuft = 0; tuft < lawn.shades.length; tuft += 1) {
+      const x = lawn.tufts[tuft * 4] ?? Number.NaN;
+      const z = lawn.tufts[tuft * 4 + 1] ?? Number.NaN;
+      const fromCentre = Math.hypot(x - 11, z - 11);
+      expect(fromCentre).toBeLessThan(11 * shoreShare(island.seed, Math.atan2(z - 11, x - 11)));
+      expect(fromCentre).toBeGreaterThanOrEqual(3.6);
+      expect(Math.hypot(x - 7, z - 7)).toBeGreaterThanOrEqual(2);
+      // The path runs along x = 11 from z = 14 to z = 19, 0.8 wide.
+      if (z >= 14 && z <= 19) expect(Math.abs(x - 11)).toBeGreaterThanOrEqual(0.4);
+    }
+    expect(placeGrass(island, clearings)).toEqual(lawn);
+  });
+});
+
+describe("world shading", () => {
+  it("fits the installed three.js: soft shadows, haze and the film curve each take their place in its shaders", () => {
+    // Each is spliced into a shader chunk of three.js by its text; an upgrade that rewords one must fail here, not in the browser.
+    installWorldShading();
+    expect(THREE.ShaderChunk.shadowmap_pars_fragment).toContain("softShadowDisc");
+    expect(THREE.ShaderChunk.shadowmap_pars_fragment).toContain("float getShadowUnfiltered( sampler2D");
+    expect(THREE.ShaderChunk.tonemapping_pars_fragment).not.toContain("{ return color; }");
+    expect(THREE.ShaderChunk.fog_fragment).toContain("hazeAmount");
   });
 });
 

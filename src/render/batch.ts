@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type { KitPart } from "./kit";
+import { SOLID_LAYER } from "./shading";
 
 const FIRST_CAPACITY = 16;
 
@@ -103,6 +104,8 @@ export class ModelBatch {
       mesh.receiveShadow = this.options.receiveShadow ?? false;
       mesh.frustumCulled = !this.options.animated;
       mesh.renderOrder = this.options.renderOrder ?? 0;
+      // Whatever is not see-through is solid: it darkens the corners it makes and stops light and mist.
+      if (!part.material.transparent) mesh.layers.enable(SOLID_LAYER);
       return mesh;
     });
     this.group.add(...this.meshes);

@@ -2,7 +2,25 @@ import * as THREE from "three";
 import { HEALTH_COLOURS, MOOD_COLOURS, STATUS_COLOURS } from "../../shared/palette";
 import type { Health, Mood, RunResult } from "../../shared/types";
 import { BILLBOARD_BASIS } from "./camera";
+import { createTerrainMaterial } from "./islands";
 import type { ModelKit } from "./kit";
+import { dimByNight, swayInWind } from "./shading";
+import { createFlowMapTexture, createTerrainDetailTexture, createWaterNoiseTexture } from "./textures";
+import { createWaterMaterial } from "./water";
+
+/** Pipelines with nothing to report: their towers' lights are out. */
+export const DARK_BEACONS: Partial<Record<RunResult, true>> = { none: true, cancelled: true };
+
+/**
+ * How brightly a tower's light burns, as a multiple of its status colour.
+ * Every lit status is as bright to the eye as the next, which takes far more
+ * of a red or a blue than of a green, and bright enough to glow.
+ */
+function beaconGlow(status: RunResult): number {
+  if (DARK_BEACONS[status]) return 0.6;
+  const { r, g, b } = new THREE.Color(STATUS_COLOURS[status]);
+  return Math.min(9, 3.2 / (0.2126 * r + 0.7152 * g + 0.0722 * b));
+}
 
 function canvasWithContext(width: number, height: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const canvas = document.createElement("canvas");
@@ -113,16 +131,16 @@ function drawCheckBadge(checks: "pending" | "failure"): THREE.CanvasTexture {
   return finishCanvasTexture(canvas);
 }
 
-/** One clone of a kit material per key, in that key's colour; `glow` makes it emissive. */
-function recoloured<K extends string>(template: THREE.Material, colours: Record<K, string>, glow: number): Record<K, THREE.Material> {
+/** One clone of a kit material per key, in that key's colour; with `glow`, it also shines in it, that many times over. */
+function recoloured<K extends string>(template: THREE.Material, colours: Record<K, string>, glow?: (key: K) => number): Record<K, THREE.Material> {
   const out = {} as Record<K, THREE.Material>;
   for (const key of Object.keys(colours) as K[]) {
     const material = template.clone();
     if (material instanceof THREE.MeshStandardMaterial) {
       material.color.set(colours[key]);
-      if (glow > 0) {
+      if (glow) {
         material.emissive.set(colours[key]);
-        material.emissiveIntensity = glow;
+        material.emissiveIntensity = glow(key);
       }
     }
     out[key] = material;
@@ -139,7 +157,8 @@ function overlay(map: THREE.Texture, colour: THREE.ColorRepresentation, opacity:
     transparent: true,
     blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
     depthWrite: false,
-    toneMapped: false,
+    // Haze is mixed in, which would add its colour to an additive glow instead of dimming it.
+    fog: !additive,
   });
 }
 
@@ -157,7 +176,7 @@ export class RenderAssets {
   readonly statusColours = {} as Record<RunResult, THREE.Color>;
 
   readonly cloudTexture = drawCloudTexture();
-  /** A soft round dot: smoke, mist, glows and the shadows under creatures. */
+  /** A soft round dot: smoke, glows and the shadows under creatures. */
   readonly softTexture = drawRadialTexture([
     [0, 0.95],
     [0.35, 0.55],
@@ -171,8 +190,16 @@ export class RenderAssets {
     [1, 0],
   ]);
   readonly beamTexture = drawBeamTexture();
+  readonly terrainDetailTexture = createTerrainDetailTexture();
+  readonly flowMapTexture = createFlowMapTexture();
+  readonly waterNoiseTexture = createWaterNoiseTexture();
 
-  readonly terrainMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 1 });
+  /** Seconds of ambient motion, shared by every shader that moves by itself (wind, water, spray). It stands still under reduced motion. */
+  readonly time = { value: 0 };
+  /** How far into the night it is, from 0 (day) to 1 (night), for the hand-written shaders; the world sets it. */
+  readonly night = { value: 0 };
+  readonly terrainMaterial = createTerrainMaterial(this.terrainDetailTexture);
+  readonly waterMaterial = createWaterMaterial(this.time, this.night, this.flowMapTexture, this.waterNoiseTexture);
   readonly haloMaterials: Record<Exclude<Health, "good">, THREE.MeshBasicMaterial>;
   readonly glowMaterial: THREE.MeshBasicMaterial;
   readonly beamMaterial: THREE.MeshBasicMaterial;
@@ -188,11 +215,8 @@ export class RenderAssets {
     opacity: 0.9,
     side: THREE.DoubleSide,
     depthWrite: false,
-    toneMapped: false,
   });
-  readonly mistMaterial: THREE.SpriteMaterial;
-  readonly waterfallUniforms = { time: { value: 0 } };
-  readonly waterfallMaterial: THREE.ShaderMaterial;
+  private readonly swayingMaterials = new Map<string, THREE.Material>();
 
   /** A unit quad that always faces the fixed camera. */
   readonly billboardGeometry = new THREE.PlaneGeometry(1, 1).applyMatrix4(BILLBOARD_BASIS);
@@ -207,14 +231,14 @@ export class RenderAssets {
   /** Rings of unit radius: a broad one for small things, a hairline to trace an island's shore. */
   readonly selectionGeometry = new THREE.RingGeometry(0.8, 1, 40).rotateX(-Math.PI / 2);
   readonly shoreRingGeometry = new THREE.RingGeometry(0.972, 1, 72).rotateX(-Math.PI / 2);
-  readonly waterfallGeometry = new THREE.PlaneGeometry(1, 1, 1, 8);
 
   constructor(kit: ModelKit) {
     this.kit = kit;
-    this.accentMaterials = recoloured(kit.template("hq", "Accent"), HEALTH_COLOURS, 0);
-    this.beaconMaterials = recoloured(kit.template("tower_ci", "Beacon"), STATUS_COLOURS, 1.5);
-    this.statusMaterials = recoloured(kit.template("tower_ci", "Status"), STATUS_COLOURS, 0);
-    this.bodyMaterials = recoloured(kit.template("creature", "Body"), MOOD_COLOURS, 0);
+    dimByNight(this.bridgeRopeMaterial);
+    this.accentMaterials = recoloured(kit.template("hq", "Accent"), HEALTH_COLOURS);
+    this.beaconMaterials = recoloured(kit.template("tower_ci", "Beacon"), STATUS_COLOURS, beaconGlow);
+    this.statusMaterials = recoloured(kit.template("tower_ci", "Status"), STATUS_COLOURS);
+    this.bodyMaterials = recoloured(kit.template("creature", "Body"), MOOD_COLOURS);
     for (const status of Object.keys(STATUS_COLOURS) as RunResult[]) this.statusColours[status] = new THREE.Color(STATUS_COLOURS[status]);
 
     this.haloMaterials = {
@@ -222,48 +246,29 @@ export class RenderAssets {
       bad: overlay(this.haloTexture, HEALTH_COLOURS.bad, 0.9),
     };
     this.glowMaterial = overlay(this.softTexture, 0xffffff, 0.75, true);
-    this.beamMaterial = overlay(this.beamTexture, STATUS_COLOURS.failure, 0.85);
+    // Three times the status red: a shaft of light, brighter than anything merely painted that colour.
+    this.beamMaterial = overlay(this.beamTexture, new THREE.Color(STATUS_COLOURS.failure).multiplyScalar(3), 0.85);
     this.blobShadowMaterial = overlay(this.softTexture, 0x10202c, 0.5);
     this.checkBadgeMaterials = {
-      pending: new THREE.MeshBasicMaterial({ map: drawCheckBadge("pending"), transparent: true, depthWrite: false, toneMapped: false }),
-      failure: new THREE.MeshBasicMaterial({ map: drawCheckBadge("failure"), transparent: true, depthWrite: false, toneMapped: false }),
+      pending: new THREE.MeshBasicMaterial({ map: drawCheckBadge("pending"), transparent: true, depthWrite: false }),
+      failure: new THREE.MeshBasicMaterial({ map: drawCheckBadge("failure"), transparent: true, depthWrite: false }),
     };
-    this.mistMaterial = new THREE.SpriteMaterial({
-      map: this.softTexture,
-      color: 0xe6f9ff,
-      transparent: true,
-      opacity: 0.6,
-      depthWrite: false,
-    });
-    this.waterfallMaterial = new THREE.ShaderMaterial({
-      uniforms: this.waterfallUniforms,
-      transparent: true,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      vertexShader: `
-        varying vec2 vUv;
-        void main() {
-          vUv = uv;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      // Strands of water: each falls at its own pace, with dashes of foam, on a sheet that thins out towards the bottom.
-      fragmentShader: `
-        uniform float time;
-        varying vec2 vUv;
-        void main() {
-          float fall = 1.0 - vUv.y;
-          float strand = floor(vUv.x * 7.0);
-          float pace = 0.8 + 0.4 * fract(sin(strand * 12.9898) * 43758.5453);
-          float foam = smoothstep(0.6, 1.0, 0.5 + 0.5 * sin(fall * 30.0 - time * 6.0 * pace + strand * 2.1));
-          float gap = smoothstep(0.0, 0.12, fract(vUv.x * 7.0)) * smoothstep(1.0, 0.88, fract(vUv.x * 7.0));
-          float edge = smoothstep(0.0, 0.15, vUv.x) * smoothstep(1.0, 0.85, vUv.x);
-          float fade = 1.0 - smoothstep(0.5, 1.0, fall);
-          vec3 water = mix(vec3(0.38, 0.76, 0.97), vec3(0.94, 0.98, 1.0), foam * 0.8);
-          gl_FragColor = vec4(water, (0.42 + 0.2 * gap + foam * 0.3) * edge * fade);
-        }
-      `,
-    });
+  }
+
+  /**
+   * A kit material that moves in the wind. `bend` is how far, in units, a
+   * point one unit up leans in the strongest gust: little for a tree, whose
+   * crown is high, more for a flower.
+   */
+  swaying(material: THREE.Material, bend: number): THREE.Material {
+    const key = `${material.uuid}:${bend}`;
+    let swaying = this.swayingMaterials.get(key);
+    if (!swaying) {
+      swaying = material.clone();
+      swayInWind(swaying, this.time, bend);
+      this.swayingMaterials.set(key, swaying);
+    }
+    return swaying;
   }
 
   dispose(): void {
@@ -272,7 +277,11 @@ export class RenderAssets {
       this.softTexture,
       this.haloTexture,
       this.beamTexture,
+      this.terrainDetailTexture,
+      this.flowMapTexture,
+      this.waterNoiseTexture,
       this.terrainMaterial,
+      this.waterMaterial,
       this.glowMaterial,
       this.beamMaterial,
       this.blobShadowMaterial,
@@ -281,8 +290,6 @@ export class RenderAssets {
       this.pathGeometry,
       this.bridgeRopeMaterial,
       this.selectionMaterial,
-      this.mistMaterial,
-      this.waterfallMaterial,
       this.billboardGeometry,
       this.beamGeometry,
       this.discGeometry,
@@ -290,7 +297,7 @@ export class RenderAssets {
       this.bridgePostGeometry,
       this.selectionGeometry,
       this.shoreRingGeometry,
-      this.waterfallGeometry,
+      ...this.swayingMaterials.values(),
       ...Object.values(this.haloMaterials),
       ...Object.values(this.accentMaterials),
       ...Object.values(this.beaconMaterials),

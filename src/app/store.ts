@@ -24,6 +24,8 @@ export interface UiState {
   /** Transient message from the server about the last request. */
   notice: string | null;
   webgl: boolean;
+  /** Whether the world is shown by night. */
+  night: boolean;
 }
 
 export interface Store {

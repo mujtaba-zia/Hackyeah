@@ -46,6 +46,7 @@ const store = createStore({
   hover: null,
   notice: null,
   webgl: true,
+  night: false,
 });
 
 let view: WorldView | null = null;
@@ -104,6 +105,10 @@ const actions: HudActions = {
   zoom(factor) {
     view?.zoomBy(factor);
   },
+  setNight(on) {
+    store.set({ night: on });
+    view?.setNight(on);
+  },
 };
 
 const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -126,6 +131,7 @@ loadModelKit(`${import.meta.env.BASE_URL}models/kit.glb`).then(
       return;
     }
     view.setReducedMotion(motion.matches);
+    view.setNight(store.get().night);
     view.setInsets(measureInsets());
     const { server, selection } = store.get();
     if (server?.city) view.update(server.city);
@@ -151,7 +157,7 @@ mountDetail(requireElement("detail", HTMLElement), store, actions);
 mountLegend(requireElement("legend", HTMLElement), store);
 mountSettings(requireElement("settings", HTMLElement), store, actions);
 mountMockLab(requireElement("mock-lab", HTMLElement), store, actions);
-mountViewControls(requireElement("view-controls", HTMLElement), actions);
+mountViewControls(requireElement("view-controls", HTMLElement), store, actions);
 mountTooltip(requireElement("tooltip", HTMLElement), store);
 
 // Registered after the panels, so it measures them as they are after each change.

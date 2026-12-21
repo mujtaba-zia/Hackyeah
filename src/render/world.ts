@@ -8,15 +8,19 @@ import { CameraRig, type CameraPose, type WorldDisc } from "./camera";
 import type { PickTarget, ViewInsets, WorldView, WorldViewOptions } from "./contracts";
 import { CreatureLayer } from "./creatures";
 import { reconcileById } from "./diff";
-import { DistrictLayer } from "./districts";
+import { DistrictLayer, districtFootpaths, outskirtsFootpaths } from "./districts";
 import { createEffectSlot, hasEffect, type EffectSlot } from "./effects";
+import { GrassLayer, type GrassClearings } from "./grass";
 import { createIslandVisual, type IslandVisual } from "./islands";
 import { WorldOverlay, type LabelHeights } from "./overlay";
-import { placeScenery, type SceneryModel, type SceneryPlacement } from "./scenery";
-import { SkySystem } from "./sky";
+import { RenderPipeline } from "./pipeline";
+import { placeScenery, sceneryKind, type SceneryKind, type SceneryModel, type SceneryPlacement } from "./scenery";
+import { SHADOW_DEPTH_RANGE, SUN_DIRECTION, installWorldShading } from "./shading";
+import { SkySystem, createSkyLight } from "./sky";
+import { SprayLayer } from "./spray";
 import { GROUND_LIFT, TowerLayer } from "./towers";
-import { createWaterfallVisual, type WaterfallVisual } from "./water";
-import { selectWaterfallEdges } from "./waterfalls";
+import { createWaterfallVisual, fallPoint, type WaterfallVisual } from "./water";
+import { selectWaterfallEdges, type WaterfallEdge } from "./waterfalls";
 
 interface PointerState {
   x: number;
@@ -38,10 +42,26 @@ const ISLAND_HEADROOM = 8;
 const ISLAND_CLIFF = 2.5;
 /** Pixels kept clear round whatever is framed; the top has to hold a nameplate and a project title. */
 const FRAME_PADDING: ViewInsets = { top: 96, right: 28, bottom: 28, left: 28 };
-/** Where the sun stands relative to what it lights: front-left, so shadows fall to the right. */
-const SUN_DIRECTION = new THREE.Vector3(-0.35, 1, 0.55).normalize();
 /** The shadow map never covers more ground than this radius; beyond it the view is too far out to tell. */
 const MAX_SHADOW_RADIUS = 420;
+/**
+ * The lights by day and by night. By day the sun, and the sky strong enough
+ * to fill shadows with blue without washing them out. By night the same sun
+ * is a moon: dim and blue, from the same side, so shadows stay where they
+ * were; the sky all but goes out, and the eye opens up a little (`exposure`).
+ */
+const LIGHTS = {
+  day: { sun: new THREE.Color(0xfff1d6), power: 3, fill: 0.4, sky: 0.5, exposure: 1 },
+  night: { sun: new THREE.Color(0x8fa9ff), power: 0.62, fill: 0.1, sky: 0.15, exposure: 1.12 },
+} as const;
+/** Seconds night takes to fall, or day to break. */
+const NIGHTFALL = 1.6;
+/** How far up its own direction the sun's shadow camera stands, so the whole depth of its map lies around the islands. */
+const SUN_DISTANCE = 300;
+/** How far, in units, a point one unit up each kind of scenery leans in the strongest gust. Trees are tall: a little goes a long way. */
+const WIND_BEND: Record<SceneryKind, number> = { tree: 0.024, bush: 0.09, flowers: 0.34, rock: 0 };
+/** Ground kept free of grass: a radius round a town hall or a tower, a margin beyond the rim of a plaza or a nursery. */
+const LAWN_EDGE = { hall: 1.95, tower: 1.8, plaza: 0.75, nursery: 0.6 };
 const SELECTION_RING = { district: 0.97, tower: 1.7, creature: 0.62 } as const;
 
 function sameTarget(first: PickTarget | null, second: PickTarget | null): boolean {
@@ -55,12 +75,20 @@ export class WorldRenderer implements WorldView {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly assets: RenderAssets;
   private readonly sky: SkySystem;
+  private readonly skyLight: THREE.WebGLRenderTarget;
+  private readonly pipeline: RenderPipeline;
   private readonly overlay: WorldOverlay;
-  private readonly sun = new THREE.DirectionalLight(0xfff1d6, 2.7);
+  private readonly sun = new THREE.DirectionalLight(LIGHTS.day.sun, LIGHTS.day.power);
+  /** A weak light from the right: the sky lights everything from all round, but this still keeps the sides the sun misses from going flat. */
+  private readonly fill = new THREE.DirectionalLight(0xcfe4ff, LIGHTS.day.fill);
+  /** Stands in for fog so that every material is handed its settings; only `near` is used, and holds how far into the night it is. */
+  private readonly haze = new THREE.Fog(0x000000, 0);
   private readonly islandLayer = new THREE.Group();
   private readonly waterfallLayer = new THREE.Group();
   private readonly effectLayer = new THREE.Group();
   private readonly scenery: BatchSet<SceneryModel>;
+  private readonly grass: GrassLayer;
+  private readonly spray: SprayLayer;
   private readonly bridges: BridgeLayer;
   private readonly districts: DistrictLayer;
   private readonly towers: TowerLayer;
@@ -97,24 +125,46 @@ export class WorldRenderer implements WorldView {
   private dragging = false;
   private pinchDistance = 0;
   private labelsStale = true;
+  /** How far into the night it is, from 0 to 1, and where it is heading. */
+  private night = 0;
+  private nightGoal = 0;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
     private readonly options: WorldViewOptions,
   ) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
+    installWorldShading();
+    // The world is drawn into a buffer that holds light far brighter than white, and folded onto the screen afterwards.
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance", outputBufferType: THREE.HalfFloatType });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.NeutralToneMapping;
+    // "Custom" is the film curve `installWorldShading` put in place.
+    this.renderer.toneMapping = THREE.CustomToneMapping;
     this.renderer.setClearColor(0x3c6c9c, 1);
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // Plain depths: the world's own filter softens them, by how far each shadow has fallen.
+    this.renderer.shadowMap.type = THREE.BasicShadowMap;
     // Nothing that casts a shadow moves between data updates, so the map is redrawn only when the view or the data changes.
     this.renderer.shadowMap.autoUpdate = false;
 
     this.assets = new RenderAssets(options.kit);
     this.sky = new SkySystem(this.rig.camera, this.assets);
+    this.skyLight = createSkyLight(this.renderer);
+    this.scene.environment = this.skyLight.texture;
+    this.scene.environmentIntensity = LIGHTS.day.sky;
+    // Any fog switches the haze on in every material; the haze takes its colours from the sky, not from this.
+    this.scene.fog = this.haze;
+    this.pipeline = new RenderPipeline(this.renderer, this.scene, this.rig.camera, this.sun, this.assets.night);
     this.overlay = new WorldOverlay(options.overlay);
-    this.scenery = new BatchSet<SceneryModel>((model) => new ModelBatch(this.assets.kit.parts(model), { castShadow: true, receiveShadow: true }));
+    this.scenery = new BatchSet<SceneryModel>((model) => {
+      const bend = WIND_BEND[sceneryKind(model)];
+      const parts = this.assets.kit.parts(model);
+      return new ModelBatch(
+        bend === 0 ? parts : parts.map((part) => ({ geometry: part.geometry, material: this.assets.swaying(part.material, bend) })),
+        { castShadow: true, receiveShadow: true },
+      );
+    });
+    this.grass = new GrassLayer(this.assets.time);
+    this.spray = new SprayLayer(this.assets.time, this.assets.night, this.pipeline.depth);
     this.bridges = new BridgeLayer(this.assets);
     this.districts = new DistrictLayer(this.assets);
     this.towers = new TowerLayer(this.assets);
@@ -131,26 +181,25 @@ export class WorldRenderer implements WorldView {
     this.scene.add(
       this.rig.camera,
       this.islandLayer,
+      this.grass.group,
       this.scenery.group,
       this.bridges.group,
       this.districts.group,
       this.towers.group,
       this.waterfallLayer,
+      this.spray.mesh,
       this.creatures.group,
       this.effectLayer,
       this.sky.clouds,
       this.selectionRing,
     );
-    this.scene.add(new THREE.HemisphereLight(0xe2f1ff, 0x5d6f4c, 1.45));
-    // A weak light from the right keeps the sides the sun misses from going flat.
-    const fill = new THREE.DirectionalLight(0xcfe4ff, 0.55);
-    fill.position.set(1, 0.6, 0.15);
+    this.fill.position.set(1, 0.6, 0.15);
     this.sun.castShadow = true;
     const shadowSize = Math.min(4096, this.renderer.capabilities.maxTextureSize);
     this.sun.shadow.mapSize.set(shadowSize, shadowSize);
-    this.sun.shadow.bias = -0.0006;
-    this.sun.shadow.normalBias = 0.05;
-    this.scene.add(this.sun, this.sun.target, fill);
+    this.sun.shadow.camera.near = 1;
+    this.sun.shadow.camera.far = 1 + SHADOW_DEPTH_RANGE;
+    this.scene.add(this.sun, this.sun.target, this.fill);
 
     canvas.tabIndex = 0;
     canvas.setAttribute("aria-label", "Repository world");
@@ -198,14 +247,16 @@ export class WorldRenderer implements WorldView {
       update: (visual, island) => visual.update(island, healthOf(island)),
       dispose: (visual) => visual.dispose(),
     });
-    this.updateScenery(city);
+    const falls = selectWaterfallEdges(city.islands, city.bridges, Math.max(3, Math.round(city.islands.length / 4)));
+    this.updateScenery(city, falls);
     this.bridges.update(city.bridges);
     this.districts.update(city.districts, city.islands, city.towers);
     this.towers.update(city.towers);
     this.creatures.update(city.creatures);
     if (this.reducedMotion) this.creatures.animate(this.ambientTime);
 
-    reconcileById(this.waterfallVisuals, selectWaterfallEdges(city.islands, city.bridges, Math.max(3, Math.round(city.islands.length / 4))), {
+    this.spray.update(falls);
+    reconcileById(this.waterfallVisuals, falls, {
       id: (waterfall) => waterfall.id,
       create: (waterfall) => {
         const visual = createWaterfallVisual(waterfall, this.assets);
@@ -292,13 +343,20 @@ export class WorldRenderer implements WorldView {
     this.lastFrameAt = 0;
   }
 
+  setNight(on: boolean): void {
+    this.nightGoal = on ? 1 : 0;
+  }
+
   resize(): void {
     if (this.disposed) return;
     const rect = this.canvas.getBoundingClientRect();
     const width = Math.max(1, Math.floor(rect.width || this.canvas.clientWidth || window.innerWidth || 1));
     const height = Math.max(1, Math.floor(rect.height || this.canvas.clientHeight || window.innerHeight || 1));
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+    this.pipeline.setPixelRatio(pixelRatio);
+    this.renderer.setPixelRatio(pixelRatio);
     this.renderer.setSize(width, height, false);
+    this.pipeline.setSize(this.canvas.width, this.canvas.height);
     this.rig.resize(width, height);
     if (this.hasCity && this.pristine) this.rig.jumpTo(this.worldPose());
   }
@@ -316,12 +374,16 @@ export class WorldRenderer implements WorldView {
     this.islandVisuals.clear();
     this.sceneryCache.clear();
     this.scenery.dispose();
+    this.grass.dispose();
+    this.spray.dispose();
     this.bridges.dispose();
     this.districts.dispose();
     this.towers.dispose();
     this.creatures.dispose();
     this.overlay.dispose();
     this.sky.dispose();
+    this.skyLight.dispose();
+    this.pipeline.dispose();
     this.sun.shadow.dispose();
     this.assets.dispose();
     this.renderer.dispose();
@@ -345,13 +407,38 @@ export class WorldRenderer implements WorldView {
     return this.rig.poseFor(discs, FIT_ZOOM.world, FRAME_PADDING);
   }
 
-  /** Trees, boulders, shrubs and flowers for every island, recomputed only for islands whose buildings moved. */
-  private updateScenery(city: CityModel): void {
-    const towersByIsland = new Map<string, Vec2[]>();
+  /** The ground an island's lawn keeps off: its buildings, plaza, nursery and boulders, its footpaths, and the spring of a waterfall. */
+  private lawnClearings(island: Island, towers: readonly Tower[], scenery: readonly SceneryPlacement[], falls: readonly WaterfallEdge[]): GrassClearings {
+    const district = this.districtModels.get(island.id);
+    const discs = towers.map((tower) => ({ ...tower.position, radius: LAWN_EDGE.tower }));
+    for (const placement of scenery) {
+      if (placement.kind === "rock") discs.push({ ...placement.position, radius: placement.scale * 0.5 });
+    }
+    const spring = new THREE.Vector3();
+    for (const fall of falls) {
+      fallPoint(fall, 0, 0, -0.8, spring);
+      discs.push({ x: spring.x, z: spring.z, radius: fall.width * 0.55 + 0.4 });
+    }
+    if (!district) {
+      discs.push({ x: island.origin.x + island.size.x / 2, z: island.origin.z + island.size.z / 2, radius: LAWN_EDGE.hall });
+      return { discs, paths: outskirtsFootpaths(island, towers) };
+    }
+    discs.push(
+      { ...district.hq, radius: LAWN_EDGE.hall },
+      // Lamps, benches and planters stand round the plaza's rim; hay bales lie outside the nursery's fence.
+      { ...district.plaza.center, radius: district.plaza.radius + LAWN_EDGE.plaza },
+      { ...district.nursery.center, radius: district.nursery.radius + LAWN_EDGE.nursery },
+    );
+    return { discs, paths: districtFootpaths(district, towers) };
+  }
+
+  /** Trees, boulders, shrubs, flowers and grass for every island, recomputed only for islands whose buildings or waterfalls moved. */
+  private updateScenery(city: CityModel, falls: readonly WaterfallEdge[]): void {
+    const towersByIsland = new Map<string, Tower[]>();
     for (const tower of city.towers) {
       const list = towersByIsland.get(tower.islandId);
-      if (list) list.push(tower.position);
-      else towersByIsland.set(tower.islandId, [tower.position]);
+      if (list) list.push(tower);
+      else towersByIsland.set(tower.islandId, [tower]);
     }
     const quaternion = new THREE.Quaternion();
     const position = new THREE.Vector3();
@@ -359,8 +446,10 @@ export class WorldRenderer implements WorldView {
     this.scenery.begin();
     for (const island of city.islands) {
       const district = this.districtModels.get(island.id);
-      const towerPositions = towersByIsland.get(island.id) ?? [];
-      const signature = `${island.origin.x},${island.origin.z},${island.size.x},${island.seed}|${towerPositions.map((spot) => `${spot.x},${spot.z}`).join(";")}`;
+      const towers = towersByIsland.get(island.id) ?? [];
+      const towerPositions = towers.map((tower) => tower.position);
+      const islandFalls = falls.filter((fall) => fall.islandId === island.id);
+      const signature = `${island.origin.x},${island.origin.z},${island.size.x},${island.seed}|${towerPositions.map((spot) => `${spot.x},${spot.z}`).join(";")}|${islandFalls.map((fall) => fall.side).join()}`;
       let cached = this.sceneryCache.get(island.id);
       if (!cached || cached.signature !== signature) {
         const centre = { x: island.origin.x + island.size.x / 2, z: island.origin.z + island.size.z / 2 };
@@ -374,6 +463,7 @@ export class WorldRenderer implements WorldView {
           ),
         };
         this.sceneryCache.set(island.id, cached);
+        this.grass.plant(island, this.lawnClearings(island, towers, cached.placements, islandFalls));
       }
       for (const placement of cached.placements) {
         quaternion.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, placement.rotation);
@@ -383,7 +473,9 @@ export class WorldRenderer implements WorldView {
     }
     this.scenery.end();
     for (const id of this.sceneryCache.keys()) {
-      if (!this.islandModels.has(id)) this.sceneryCache.delete(id);
+      if (this.islandModels.has(id)) continue;
+      this.sceneryCache.delete(id);
+      this.grass.remove(id);
     }
   }
 
@@ -411,21 +503,42 @@ export class WorldRenderer implements WorldView {
     this.selectionRing.scale.setScalar(radius);
   }
 
+  /** Sets every light for a time of day between day (0) and night (1). */
+  private light(night: number): void {
+    this.night = night;
+    // Eased: night neither starts nor ends abruptly.
+    const amount = THREE.MathUtils.smoothstep(night, 0, 1);
+    const { day, night: dark } = LIGHTS;
+    this.sun.color.lerpColors(day.sun, dark.sun, amount);
+    this.sun.intensity = THREE.MathUtils.lerp(day.power, dark.power, amount);
+    this.fill.intensity = THREE.MathUtils.lerp(day.fill, dark.fill, amount);
+    this.scene.environmentIntensity = THREE.MathUtils.lerp(day.sky, dark.sky, amount);
+    this.renderer.toneMappingExposure = THREE.MathUtils.lerp(day.exposure, dark.exposure, amount);
+    this.haze.near = amount;
+    this.assets.night.value = amount;
+    this.sky.setNight(amount);
+    this.pipeline.setNight(amount);
+  }
+
   /** Keeps the sun's shadow map over the ground the camera can see, as tight as the zoom allows. */
   private aimSun(): void {
     const span = this.rig.span;
     const radius = Math.min(MAX_SHADOW_RADIUS, Math.hypot(span.width, span.height / GROUND_FORESHORTENING) / 2 + 14);
     const shadow = this.sun.shadow.camera;
     this.sun.target.position.set(this.rig.x, 0, this.rig.z);
-    this.sun.position.copy(this.sun.target.position).addScaledVector(SUN_DIRECTION, radius + 60);
+    this.sun.position.copy(this.sun.target.position).addScaledVector(SUN_DIRECTION, SUN_DISTANCE);
     this.sun.target.updateMatrixWorld();
     shadow.left = -radius;
     shadow.right = radius;
     shadow.top = radius;
     shadow.bottom = -radius;
-    shadow.near = 1;
-    shadow.far = radius * 2 + 120;
     shadow.updateProjectionMatrix();
+    // The soft-shadow filter works in the map's texels: tell it how many make a world unit, and keep
+    // a surface from shading itself by about a texel, however much ground that is at this zoom.
+    const texel = (radius * 2) / this.sun.shadow.mapSize.x;
+    this.sun.shadow.radius = 1 / texel;
+    this.sun.shadow.normalBias = 0.02 + texel * 1.5;
+    this.sun.shadow.bias = -(0.01 + texel * 0.8) / SHADOW_DEPTH_RANGE;
     this.renderer.shadowMap.needsUpdate = true;
   }
 
@@ -437,11 +550,16 @@ export class WorldRenderer implements WorldView {
     const moving = !this.reducedMotion;
     if (moving) {
       this.ambientTime += delta;
-      this.assets.waterfallUniforms.time.value = this.ambientTime;
+      this.assets.time.value = this.ambientTime;
       this.sky.update(delta);
       this.creatures.animate(this.ambientTime);
       for (const effect of this.effectVisuals.values()) effect.animate(this.ambientTime);
       if (this.selected?.kind === "creature") this.updateSelectionRing();
+    }
+    if (this.night !== this.nightGoal) {
+      // Under reduced motion it is simply night, or day.
+      const step = moving ? delta / NIGHTFALL : 1;
+      this.light(THREE.MathUtils.clamp(this.nightGoal, this.night - step, this.night + step));
     }
     // A glowing shore is for finding an island from afar; zoomed in on it, it fades so it does not drown the island.
     const glow = THREE.MathUtils.clamp(14 / this.rig.pixelsPerUnit, 0.35, 1);
@@ -451,6 +569,8 @@ export class WorldRenderer implements WorldView {
       const span = this.rig.span;
       this.sky.resize(span.width, span.height);
       this.aimSun();
+      this.grass.setScale(this.rig.pixelsPerUnit);
+      this.pipeline.setScale(this.rig.pixelsPerUnit);
       this.labelsStale = true;
     }
     this.towers.animate(this.ambientTime, this.rig.pixelsPerUnit, moving);
@@ -458,7 +578,7 @@ export class WorldRenderer implements WorldView {
       this.overlay.layout(this.rig);
       this.labelsStale = false;
     }
-    this.renderer.render(this.scene, this.rig.camera);
+    this.pipeline.render();
     this.animationFrame = window.requestAnimationFrame((next) => this.frame(next));
   }
 

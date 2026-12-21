@@ -124,7 +124,7 @@ The **Legend** panel shows the same, with live counts.
 - **Moving**: drag to pan, scroll or pinch to zoom, double-click to fly to
   something. Arrow keys pan, `+` and `-` zoom, `0` shows everything, `Esc`
   clears the selection. Zoom, fit and a card listing these controls are also
-  buttons on screen.
+  buttons on screen, next to one that switches between day and night.
 
 ## Run it for a team
 

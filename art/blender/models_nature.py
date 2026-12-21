@@ -128,34 +128,69 @@ def egg(seed=71):
     return m.build()
 
 
+def _foliage(m, centre, radius, mats, count, spread):
+    """Leaves at the end of a branch: a few clumps scattered round it, so a crown is many small masses and not one ball."""
+    for i in range(count):
+        a = m.rng.uniform(0, math.tau)
+        d = math.sqrt(m.rng.random()) * spread
+        r = radius * m.rng.uniform(0.8, 1.1)
+        loc = (centre[0] + math.cos(a) * d, centre[1] + math.sin(a) * d, centre[2] + m.rng.uniform(-0.3, 0.5) * spread)
+        m.ico(r, loc, mats[i % len(mats)], subdivisions=1, scale=(1, 1, 0.86), rot=(0, 0, m.rng.uniform(0, math.tau)), jitter=r * 0.12)
+
+
 def pine(seed=81):
+    """A conifer: a straight trunk carrying tiers of drooping boughs, shorter towards the top."""
     m = Model("tree_pine", seed)
-    m.cylinder(0.1, 0.07, 0.6, (0, 0, 0), "Bark", segments=6)
-    for i, (r, h, z) in enumerate(((0.62, 0.72, 0.35), (0.52, 0.64, 0.76), (0.4, 0.56, 1.13), (0.26, 0.46, 1.46))):
-        m.cylinder(r, 0.0, h, (0, 0, z), "Pine" if i % 2 == 0 else "PineDark", segments=7, rot=(0, 0, m.rng.uniform(0, 1)), jitter=0.035)
+    m.limb((0, 0, 0), (0, 0, 1.75), 0.1, 0.025, "Bark", segments=6)
+    for tier, (z, reach, count) in enumerate(((0.42, 0.62, 6), (0.72, 0.52, 6), (1.0, 0.42, 5), (1.26, 0.31, 5), (1.48, 0.2, 4))):
+        turn = m.rng.uniform(0, math.tau)
+        for i in range(count):
+            a = turn + i / count * math.tau + m.rng.uniform(-0.12, 0.12)
+            tip = (math.cos(a) * reach, math.sin(a) * reach, z - reach * 0.32)
+            m.limb((0, 0, z + 0.1), tip, reach * 0.36, 0.0, "Pine" if (tier + i) % 2 == 0 else "PineDark", segments=5)
+    m.cylinder(0.16, 0.0, 0.42, (0, 0, 1.5), "Pine", segments=6)
     return m.build()
 
 
 def round_tree(seed=91):
+    """A broadleaf: the trunk forks into boughs, each bough puts out a twig, and every tip carries leaves."""
     m = Model("tree_round", seed)
-    m.cylinder(0.11, 0.08, 0.85, (0, 0, 0), "Bark", segments=6)
-    m.cylinder(0.05, 0.03, 0.4, (0.05, 0, 0.55), "Bark", segments=5, rot=(0, 0.7, 0))
-    m.cylinder(0.05, 0.03, 0.35, (-0.04, 0.02, 0.6), "Bark", segments=5, rot=(0.3, -0.7, 0))
-    for (x, y, z, r, mat) in ((0, 0, 1.22, 0.46, "Leaf"), (0.28, -0.08, 1.02, 0.34, "LeafLight"), (-0.26, 0.1, 1.05, 0.33, "Leaf"), (0.05, 0.22, 1.5, 0.3, "LeafLight"), (-0.05, -0.22, 1.42, 0.28, "Leaf")):
-        m.ico(r, (x, y, z), mat, subdivisions=1, jitter=0.04)
+    fork = (0.02, 0.0, 0.62)
+    m.limb((0, 0, 0), fork, 0.12, 0.085, "Bark", segments=6)
+    for i in range(3):
+        a = i / 3 * math.tau + m.rng.uniform(-0.3, 0.3)
+        reach = m.rng.uniform(0.3, 0.42)
+        tip = (fork[0] + math.cos(a) * reach, fork[1] + math.sin(a) * reach, m.rng.uniform(1.05, 1.25))
+        m.limb(fork, tip, 0.07, 0.04, "Bark")
+        mid = tuple(fork[k] + (tip[k] - fork[k]) * 0.55 for k in range(3))
+        twig = (mid[0] + math.cos(a + 1.3) * 0.26, mid[1] + math.sin(a + 1.3) * 0.26, mid[2] + 0.3)
+        m.limb(mid, twig, 0.035, 0.02, "Bark", segments=4)
+        _foliage(m, tip, 0.27, ("Leaf", "LeafLight"), 2, 0.14)
+        _foliage(m, twig, 0.2, ("LeafLight", "Leaf"), 1, 0.05)
+    m.limb(fork, (0.0, 0.0, 1.35), 0.06, 0.03, "Bark")
+    _foliage(m, (0, 0, 1.5), 0.3, ("Leaf", "LeafLight"), 3, 0.2)
     return m.build()
 
 
 def birch(seed=101):
+    """A birch: a slim pale trunk banded with dark marks, upswept branches, small airy clumps of leaves."""
     m = Model("tree_birch", seed)
-    m.cylinder(0.075, 0.05, 1.35, (0, 0, 0), "Birch", segments=6)
+    top = (0.03, 0.02, 1.45)
+    m.limb((0, 0, 0), top, 0.075, 0.04, "Birch", segments=6)
     for i in range(9):
         z = 0.15 + i * 0.13
         a = m.rng.uniform(0, math.tau)
-        r = 0.073 - z * 0.015
-        m.box((0.06, 0.02, 0.025), (math.cos(a) * r, math.sin(a) * r, z), "Dark", rot=(0, 0, a + math.pi / 2))
-    for (x, y, z, r) in ((0, 0, 1.45, 0.32), (0.18, 0.05, 1.25, 0.24), (-0.16, -0.06, 1.3, 0.25), (0.02, -0.12, 1.7, 0.2)):
-        m.ico(r, (x, y, z), "LeafBirch", subdivisions=1, jitter=0.035)
+        r = 0.073 - z * 0.02
+        m.box((0.06, 0.02, 0.025), (top[0] * z / top[2] + math.cos(a) * r, top[1] * z / top[2] + math.sin(a) * r, z), "Dark", rot=(0, 0, a + math.pi / 2))
+    for i in range(5):
+        z = 0.7 + i * 0.16
+        a = i * 2.4 + m.rng.uniform(-0.3, 0.3)
+        reach = 0.34 - i * 0.035
+        start = (top[0] * z / top[2], top[1] * z / top[2], z)
+        tip = (start[0] + math.cos(a) * reach, start[1] + math.sin(a) * reach, z + reach * 0.9)
+        m.limb(start, tip, 0.028, 0.014, "Birch", segments=4)
+        _foliage(m, tip, 0.17, ("LeafBirch",), 2, 0.1)
+    _foliage(m, (top[0], top[1], 1.62), 0.2, ("LeafBirch",), 3, 0.12)
     return m.build()
 
 
