@@ -12,7 +12,54 @@ const HALL_DOOR = { x: 0.15, z: 1.75 };
 /** Footpaths run from the plaza to the hall, to the nursery, and to towers within this distance of it. */
 const PATH_REACH = 8.2;
 const PATH_WIDTH = { hall: 0.95, nursery: 0.8, tower: 0.55 } as const;
+/** How far from a tower's centre, and from the waystation's, a footpath stops. */
+const TOWER_GAP = 0.7;
+const WAYSTATION_GAP = 1.9;
 const UP = new THREE.Vector3(0, 1, 0);
+
+/** A strip of trodden ground between two points. */
+export interface Footpath {
+  from: Vec2;
+  to: Vec2;
+  width: number;
+}
+
+/** The strip from one place towards another, stopping `fromGap` and `toGap` short of their centres; null when nothing is left of it. */
+function footpath(from: Vec2, to: Vec2, fromGap: number, toGap: number, width: number): Footpath | null {
+  const dx = to.x - from.x;
+  const dz = to.z - from.z;
+  const span = Math.hypot(dx, dz);
+  if (span - fromGap - toGap <= 0.2) return null;
+  return {
+    from: { x: from.x + (dx / span) * fromGap, z: from.z + (dz / span) * fromGap },
+    to: { x: to.x - (dx / span) * toGap, z: to.z - (dz / span) * toGap },
+    width,
+  };
+}
+
+/** A district's footpaths: from its plaza to the town hall's door, to the nursery, and to each of its towers within reach. */
+export function districtFootpaths(district: District, towers: readonly Tower[]): Footpath[] {
+  const plaza = district.plaza.center;
+  const reach = district.plaza.radius;
+  const paths = [
+    footpath(plaza, { x: district.hq.x + HALL_DOOR.x, z: district.hq.z + HALL_DOOR.z }, reach, 0, PATH_WIDTH.hall),
+    footpath(plaza, district.nursery.center, reach, district.nursery.radius, PATH_WIDTH.nursery),
+  ];
+  for (const tower of towers) {
+    if (Math.hypot(tower.position.x - plaza.x, tower.position.z - plaza.z) > PATH_REACH) continue;
+    paths.push(footpath(plaza, tower.position, reach, TOWER_GAP, PATH_WIDTH.tower));
+  }
+  return paths.filter((path) => path !== null);
+}
+
+/** The outskirts island's footpaths: from the waystation at its centre to each tower within reach. */
+export function outskirtsFootpaths(island: Island, towers: readonly Tower[]): Footpath[] {
+  const centre = { x: island.origin.x + island.size.x / 2, z: island.origin.z + island.size.z / 2 };
+  return towers
+    .filter((tower) => Math.hypot(tower.position.x - centre.x, tower.position.z - centre.z) <= PATH_REACH)
+    .map((tower) => footpath(centre, tower.position, WAYSTATION_GAP, TOWER_GAP, PATH_WIDTH.tower))
+    .filter((path) => path !== null);
+}
 
 /** Town halls, plazas, nurseries and the footpaths between them, and the waystation on the outskirts. */
 export class DistrictLayer {
@@ -68,21 +115,14 @@ export class DistrictLayer {
       );
       this.nurseries.add(district.id, this.matrix);
 
-      this.path(district.id, plaza, { x: district.hq.x + HALL_DOOR.x, z: district.hq.z + HALL_DOOR.z }, district.plaza.radius, 0, PATH_WIDTH.hall);
-      this.path(district.id, plaza, nursery, district.plaza.radius, district.nursery.radius, PATH_WIDTH.nursery);
-      for (const tower of towersByIsland.get(district.id) ?? []) {
-        if (Math.hypot(tower.position.x - plaza.x, tower.position.z - plaza.z) > PATH_REACH) continue;
-        this.path(district.id, plaza, tower.position, district.plaza.radius, 0.7, PATH_WIDTH.tower);
-      }
+      for (const path of districtFootpaths(district, towersByIsland.get(district.id) ?? [])) this.lay(district.id, path);
     }
     for (const island of islands) {
       if (island.kind !== "outskirts") continue;
       const centre = { x: island.origin.x + island.size.x / 2, z: island.origin.z + island.size.z / 2 };
       this.matrix.makeTranslation(centre.x, GROUND_LIFT, centre.z);
       this.waystations.add(island.id, this.matrix);
-      for (const tower of towersByIsland.get(island.id) ?? []) {
-        if (Math.hypot(tower.position.x - centre.x, tower.position.z - centre.z) <= PATH_REACH) this.path(island.id, centre, tower.position, 1.9, 0.7, PATH_WIDTH.tower);
-      }
+      for (const path of outskirtsFootpaths(island, towersByIsland.get(island.id) ?? [])) this.lay(island.id, path);
     }
     this.halls.end();
     this.plazas.end();
@@ -105,17 +145,13 @@ export class DistrictLayer {
     this.group.removeFromParent();
   }
 
-  /** A strip of trodden ground between two places, stopping `fromGap` and `toGap` short of their centres. */
-  private path(id: string, from: Vec2, to: Vec2, fromGap: number, toGap: number, width: number): void {
+  private lay(id: string, { from, to, width }: Footpath): void {
     const dx = to.x - from.x;
     const dz = to.z - from.z;
-    const length = Math.hypot(dx, dz) - fromGap - toGap;
-    if (length <= 0.2) return;
-    const middle = (fromGap + length / 2) / Math.hypot(dx, dz);
     this.matrix.compose(
-      this.position.set(from.x + dx * middle, GROUND_LIFT + 0.012, from.z + dz * middle),
+      this.position.set((from.x + to.x) / 2, GROUND_LIFT + 0.012, (from.z + to.z) / 2),
       this.turn.setFromAxisAngle(UP, Math.atan2(-dz, dx)),
-      this.scale.set(length, 1, width),
+      this.scale.set(Math.hypot(dx, dz), 1, width),
     );
     this.paths.add(id, this.matrix);
   }

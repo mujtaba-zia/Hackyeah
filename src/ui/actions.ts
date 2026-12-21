@@ -15,4 +15,6 @@ export interface HudActions {
   fitWorld(): void;
   /** Zooms in (a factor above 1) or out. */
   zoom(factor: number): void;
+  /** Shows the world by night, or by day. */
+  setNight(on: boolean): void;
 }

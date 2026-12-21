@@ -55,6 +55,8 @@ export const copy = {
   zoomIn: "Zoom in",
   zoomOut: "Zoom out",
   fit: "Show everything",
+  toNight: "Switch to night",
+  toDay: "Switch to day",
   help: "Controls",
   ci: "CI",
   release: "Release",

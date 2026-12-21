@@ -62,11 +62,13 @@ PALETTE = {
     "Body": ("#7fd3ff", 0.55, 0.0),  # pull request mood
     "Status": ("#4fd67f", 0.65, 0.0),  # pipeline status, as paint and cloth
 }
+# Strengths are multiples of white. The world only lets what is well past white glow, so a lit
+# window is a little over it and a lamp far over.
 EMISSIVE = {
-    "Glass": ("#ffd98a", 1.4),
-    "Lamp": ("#ffe2a0", 2.5),
-    "Eye": ("#ffcf3f", 3.0),
-    "Beacon": ("#57d68d", 2.0),  # pipeline status, recoloured at runtime
+    "Glass": ("#ffd98a", 3.0),
+    "Lamp": ("#ffe2a0", 7.0),
+    "Eye": ("#ffcf3f", 6.0),
+    "Beacon": ("#57d68d", 4.0),  # pipeline status, recoloured (and its strength set) at runtime
 }
 
 
@@ -174,6 +176,12 @@ class Model:
             bmesh.ops.remove_doubles(self.bm, verts=verts, dist=1e-5)
             verts = [v for v in verts if v.is_valid]
         return self._finish_part(verts, mat, bevel=bevel, jitter=jitter, smooth=smooth)
+
+    def limb(self, start, end, r1, r2, mat, segments=5):
+        """A tapering cylinder from one point to another: a trunk, a bough, a twig."""
+        axis = Vector(end) - Vector(start)
+        rot = tuple(axis.to_track_quat("Z", "Y").to_euler("XYZ"))
+        return self.cylinder(r1, r2, axis.length, start, mat, segments=segments, rot=rot)
 
     def ico(self, radius, loc, mat, subdivisions=1, scale=(1, 1, 1), rot=(0, 0, 0), jitter=0.0, smooth=False):
         result = bmesh.ops.create_icosphere(

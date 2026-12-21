@@ -37,6 +37,7 @@ function uiState(server: ClientState | null, overrides: Partial<UiState> = {}): 
     hover: null,
     notice: null,
     webgl: true,
+    night: false,
     ...overrides,
   };
 }
@@ -53,6 +54,7 @@ function mount(server: ClientState | null, overrides: Partial<UiState> = {}) {
     lookAt: (point) => looked.push(point),
     fitWorld: () => {},
     zoom: () => {},
+    setNight: () => {},
   };
   mountNav(panel, store, actions);
   const titles = () => [...panel.querySelectorAll(".row .title")].map((node) => node.textContent);

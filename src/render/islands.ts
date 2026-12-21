@@ -1,7 +1,8 @@
 import * as THREE from "three";
 import type { Health, Island } from "../../shared/types";
 import type { RenderAssets } from "./assets";
-import { seededRange } from "./hash";
+import { seededRange, seededUnit } from "./hash";
+import { SOLID_LAYER } from "./shading";
 
 export interface IslandVisual {
   readonly group: THREE.Group;
@@ -9,8 +10,6 @@ export interface IslandVisual {
   dispose(): void;
 }
 
-/** Vertices around the shore; a multiple of four puts one at each bridge port. */
-const SEGMENTS = 28;
 /** The grass surface sits a hair above y = 0. */
 const TOP = 0.04;
 const TAU = Math.PI * 2;
@@ -30,6 +29,38 @@ export function shoreShare(seed: number, angle: number): number {
   return share + (1 - share) * port;
 }
 
+/**
+ * Rock as a pile of boulders: 0 in the cracks between them, 1 on their crowns.
+ * One seeded point is scattered in every unit cell, and a place belongs to the
+ * boulder whose point is nearest. Only the eight cells round the place are
+ * searched: the nearest two points are almost always among them, and a miss
+ * only moves a crack a little.
+ */
+export function boulders(seed: number, x: number, y: number, z: number): number {
+  const cellX = Math.floor(x - 0.5);
+  const cellY = Math.floor(y - 0.5);
+  const cellZ = Math.floor(z - 0.5);
+  let nearest = Number.POSITIVE_INFINITY;
+  let second = Number.POSITIVE_INFINITY;
+  for (let dz = 0; dz <= 1; dz += 1) {
+    for (let dy = 0; dy <= 1; dy += 1) {
+      for (let dx = 0; dx <= 1; dx += 1) {
+        const cx = cellX + dx;
+        const cy = cellY + dy;
+        const cz = cellZ + dz;
+        const cell = (seed ^ Math.imul(cx, 73856093) ^ Math.imul(cy, 19349663) ^ Math.imul(cz, 83492791)) >>> 0;
+        const distance =
+          (cx + seededUnit(cell, 0) - x) ** 2 + (cy + seededUnit(cell, 1) - y) ** 2 + (cz + seededUnit(cell, 2) - z) ** 2;
+        if (distance < nearest) {
+          second = nearest;
+          nearest = distance;
+        } else if (distance < second) second = distance;
+      }
+    }
+  }
+  return Math.min(1, (Math.sqrt(second) - Math.sqrt(nearest)) * 1.5) ** 0.6;
+}
+
 interface Palette {
   grass: readonly [THREE.Color, THREE.Color];
   lip: THREE.Color;
@@ -47,11 +78,39 @@ const OUTSKIRTS_PALETTE: Palette = {
   turf: new THREE.Color("#628a5c"),
 };
 const EARTH = [new THREE.Color("#a27a52"), new THREE.Color("#7a573b")] as const;
-const ROCK = [new THREE.Color("#7d778c"), new THREE.Color("#5b566e"), new THREE.Color("#423e55")] as const;
+export const ROCK = [new THREE.Color("#a199ad"), new THREE.Color("#7f778f"), new THREE.Color("#585270")] as const;
+
+/** Where the turf ends and the cliff begins. */
+const CLIFF_TOP = -0.5;
+/**
+ * The cliff's outline from the turf down to just above its tip: how far out it
+ * is, as a share of the shore's distance, at each share of the way down.
+ */
+const CLIFF: readonly (readonly [reach: number, fall: number])[] = [
+  [0.985, 0],
+  [0.94, 0.1],
+  [0.84, 0.28],
+  [0.62, 0.56],
+  [0.36, 0.8],
+  [0.12, 0.95],
+];
+
+/** How finely an island of a given half-size is cut, and how big its boulders are: a small island gets small rocks, not a few huge ones. */
+function terrainGrain(half: number, depth: number): { around: number; rows: number; lump: number } {
+  const pitch = THREE.MathUtils.clamp(half * 0.045, 0.32, 0.6);
+  return {
+    // A multiple of four puts a vertex at each bridge port.
+    around: THREE.MathUtils.clamp(Math.round((TAU * half) / pitch / 4) * 4, 48, 192),
+    rows: THREE.MathUtils.clamp(Math.round((depth * 1.25) / pitch), 12, 40),
+    lump: THREE.MathUtils.clamp(half * 0.2, 1.5, 3.2),
+  };
+}
 
 /**
- * One mesh per island: a flat grass top with a soft lip, a slab of turf and
- * earth under it, and jagged rock narrowing to a point far below.
+ * One mesh per island: a flat grass top with a soft lip, a hem of turf, and
+ * under it a cliff of earth and rock narrowing to a point far below. The cliff
+ * is a fine grid pushed in and out by the boulder field, so its bumps are real
+ * geometry: they catch light, cast shadows and show on the outline.
  */
 function buildTerrain(island: Island): THREE.BufferGeometry {
   const half = island.size.x / 2;
@@ -59,32 +118,32 @@ function buildTerrain(island: Island): THREE.BufferGeometry {
   const palette = island.kind === "outskirts" ? OUTSKIRTS_PALETTE : DISTRICT_PALETTE;
   // Deep enough to read as a floating rock from the camera's angle, whatever the island's size.
   const depth = Math.min(15, island.size.x * seededRange(seed, 63, 0.44, 0.56));
+  const { around, rows, lump } = terrainGrain(half, depth);
   const shore: number[] = [];
-  for (let index = 0; index < SEGMENTS; index += 1) shore.push(half * shoreShare(seed, (index / SEGMENTS) * TAU));
+  for (let index = 0; index < around; index += 1) shore.push(half * shoreShare(seed, (index / around) * TAU));
 
   const positions: number[] = [];
   const colours: number[] = [];
   const indices: number[] = [];
-  const colour = new THREE.Color();
   let salt = 100;
 
   /** Adds a ring of vertices at a share of the shore distance and returns its first index. */
-  function ring(share: number, y: number, tint: (index: number) => THREE.Color, jitter = 0, sag = 0): number {
+  function ring(share: number, y: number, tint: (index: number) => THREE.Color, sag = 0): number {
     const first = positions.length / 3;
-    for (let index = 0; index < SEGMENTS; index += 1) {
-      const angle = (index / SEGMENTS) * TAU;
-      const reach = (shore[index] ?? half) * share * (jitter === 0 ? 1 : seededRange(seed, salt + index, 1 - jitter, 1 + jitter * 0.6));
-      positions.push(Math.cos(angle) * reach, y - (sag === 0 ? 0 : seededRange(seed, salt + 50 + index, 0, sag)), Math.sin(angle) * reach);
-      colour.copy(tint(index));
+    for (let index = 0; index < around; index += 1) {
+      const angle = (index / around) * TAU;
+      const reach = (shore[index] ?? half) * share;
+      positions.push(Math.cos(angle) * reach, y - (sag === 0 ? 0 : seededRange(seed, salt + index, 0, sag)), Math.sin(angle) * reach);
+      const colour = tint(index);
       colours.push(colour.r, colour.g, colour.b);
     }
-    salt += 100;
+    salt += 1000;
     return first;
   }
 
   function join(upper: number, lower: number): void {
-    for (let index = 0; index < SEGMENTS; index += 1) {
-      const next = (index + 1) % SEGMENTS;
+    for (let index = 0; index < around; index += 1) {
+      const next = (index + 1) % around;
       indices.push(upper + index, upper + next, lower + next, upper + index, lower + next, lower + index);
     }
   }
@@ -95,10 +154,9 @@ function buildTerrain(island: Island): THREE.BufferGeometry {
 
   // Top: a fan from the centre, then flat rings out to a slightly lower, lighter lip.
   positions.push(0, TOP, 0);
-  colour.copy(palette.grass[1]);
-  colours.push(colour.r, colour.g, colour.b);
+  colours.push(palette.grass[1].r, palette.grass[1].g, palette.grass[1].b);
   let previous = ring(0.3, TOP, grass);
-  for (let index = 0; index < SEGMENTS; index += 1) indices.push(0, previous + ((index + 1) % SEGMENTS), previous + index);
+  for (let index = 0; index < around; index += 1) indices.push(0, previous + ((index + 1) % around), previous + index);
   for (const share of [0.58, 0.8, 0.93]) {
     const next = ring(share, TOP, grass);
     join(previous, next);
@@ -107,25 +165,53 @@ function buildTerrain(island: Island): THREE.BufferGeometry {
   const lip = ring(1, TOP - 0.07, () => palette.lip);
   join(previous, lip);
 
-  // Sides: turf, earth, then three bands of rock. Each band starts on its own
-  // vertices so colours meet in a hard line instead of blending.
+  // The hem of turf starts on its own vertices, so it meets the grass and the cliff in hard lines.
   const turfTop = ring(1, TOP - 0.07, () => palette.turf);
-  const turfBottom = ring(1.005, -0.55, () => palette.turf, 0, 0.12);
+  const turfBottom = ring(1.005, -0.55, () => palette.turf, 0.12);
   join(turfTop, turfBottom);
-  const earthTop = ring(0.985, -0.5, () => EARTH[0], 0, 0.12);
-  const earthBottom = ring(0.9, -1.9, () => EARTH[1], 0.03, 0.5);
-  join(earthTop, earthBottom);
-  const rockTop = ring(0.93, -1.7, () => ROCK[0], 0.03, 0.4);
-  const rockUpper = ring(0.8, -depth * 0.3, () => ROCK[0], 0.12, depth * 0.06);
-  const rockMiddle = ring(0.56, -depth * 0.58, () => ROCK[1], 0.2, depth * 0.08);
-  const rockLower = ring(0.3, -depth * 0.82, () => ROCK[2], 0.24, depth * 0.08);
-  join(rockTop, rockUpper);
-  join(rockUpper, rockMiddle);
-  join(rockMiddle, rockLower);
+
+  // The cliff: earth under the turf, then rock darkening towards the tip.
+  const swell = lump * 0.3;
+  const tone = new THREE.Color();
+  const rock = new THREE.Color();
+  const firstRow = positions.length / 3;
+  for (let row = 0; row < rows; row += 1) {
+    const along = (row / rows) * (CLIFF.length - 1);
+    const from = CLIFF[Math.floor(along)] ?? [0, 1];
+    const to = CLIFF[Math.floor(along) + 1] ?? [0, 1];
+    const blend = along - Math.floor(along);
+    const reachShare = from[0] + (to[0] - from[0]) * blend;
+    const fall = from[1] + (to[1] - from[1]) * blend;
+    const y = CLIFF_TOP - (depth + CLIFF_TOP) * fall;
+    // Bumps grow in from nothing under the turf, and settle towards the tip so it stays a point.
+    const envelope = THREE.MathUtils.smoothstep(fall, 0, 0.1) * (1 - 0.45 * THREE.MathUtils.smoothstep(fall, 0.75, 1));
+    // They push outwards near the top and more and more downwards underneath.
+    const tilt = 0.15 + 0.75 * fall;
+    tone.copy(EARTH[0]).lerp(EARTH[1], Math.min(1, fall / 0.12));
+    if (fall < 0.5) rock.copy(ROCK[0]).lerp(ROCK[1], fall / 0.5);
+    else rock.copy(ROCK[1]).lerp(ROCK[2], (fall - 0.5) / 0.5);
+    tone.lerp(rock, THREE.MathUtils.smoothstep(fall, 0.03, 0.16));
+    for (let index = 0; index < around; index += 1) {
+      const angle = (index / around) * TAU;
+      const reach = (shore[index] ?? half) * reachShare;
+      const x = Math.cos(angle) * reach;
+      const z = Math.sin(angle) * reach;
+      const relief =
+        0.72 * boulders(seed, x / lump, y / lump, z / lump) +
+        0.28 * boulders(seed + 1, x / (lump * 0.42), y / (lump * 0.42), z / (lump * 0.42));
+      const push = swell * envelope * (relief - 0.45);
+      positions.push(x + Math.cos(angle) * Math.cos(tilt) * push, y - Math.sin(tilt) * push, z + Math.sin(angle) * Math.cos(tilt) * push);
+      // Darker in the cracks: the look of depth even from too far away for the light to show it.
+      const shade = 0.42 + 0.58 * relief;
+      colours.push(tone.r * shade, tone.g * shade, tone.b * shade);
+    }
+    if (row > 0) join(firstRow + (row - 1) * around, firstRow + row * around);
+  }
+  const lastRow = firstRow + (rows - 1) * around;
   const tip = positions.length / 3;
   positions.push(seededRange(seed, 70, -0.6, 0.6), -depth, seededRange(seed, 71, -0.6, 0.6));
-  colours.push(ROCK[2].r, ROCK[2].g, ROCK[2].b);
-  for (let index = 0; index < SEGMENTS; index += 1) indices.push(rockLower + index, rockLower + ((index + 1) % SEGMENTS), tip);
+  colours.push(ROCK[2].r * 0.7, ROCK[2].g * 0.7, ROCK[2].b * 0.7);
+  for (let index = 0; index < around; index += 1) indices.push(lastRow + index, lastRow + ((index + 1) % around), tip);
 
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
@@ -135,11 +221,62 @@ function buildTerrain(island: Island): THREE.BufferGeometry {
   return geometry;
 }
 
+/**
+ * The material of every island and of the rock ledges under its waterfalls.
+ * Vertex colours say what the ground is; a small relief texture, projected
+ * along all three axes and blended by which way the surface faces, gives it
+ * cracks and grain that never stretch down a cliff the way a texture wrapped
+ * round the island would.
+ */
+export function createTerrainMaterial(detail: THREE.Texture): THREE.MeshStandardMaterial {
+  const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 });
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.terrainDetail = { value: detail };
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nvarying vec3 vTerrainPosition;\nvarying vec3 vTerrainNormal;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvTerrainPosition = position;\nvTerrainNormal = normal;");
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        /* glsl */ `#include <common>
+        uniform sampler2D terrainDetail;
+        uniform mat3 normalMatrix;
+        varying vec3 vTerrainPosition;
+        varying vec3 vTerrainNormal;`,
+      )
+      .replace(
+        "#include <color_fragment>",
+        /* glsl */ `#include <color_fragment>
+        vec3 terrainFacing = pow( abs( normalize( vTerrainNormal ) ), vec3( 4.0 ) );
+        terrainFacing /= terrainFacing.x + terrainFacing.y + terrainFacing.z;
+        vec4 terrainSide = texture2D( terrainDetail, vTerrainPosition.zy * 0.21 );
+        vec4 terrainFlat = texture2D( terrainDetail, vTerrainPosition.xz * 0.21 );
+        vec4 terrainFront = texture2D( terrainDetail, vTerrainPosition.xy * 0.21 );
+        vec4 terrainSample = terrainSide * terrainFacing.x + terrainFlat * terrainFacing.y + terrainFront * terrainFacing.z;
+        vec3 terrainBump =
+          terrainFacing.x * vec3( 0.0, terrainSide.g - 0.5, terrainSide.r - 0.5 ) +
+          terrainFacing.y * vec3( terrainFlat.r - 0.5, 0.0, terrainFlat.g - 0.5 ) +
+          terrainFacing.z * vec3( terrainFront.r - 0.5, terrainFront.g - 0.5, 0.0 );
+        // Grass above, earth and rock below the turf's hem.
+        float terrainRock = smoothstep( -0.25, -0.75, vTerrainPosition.y );
+        diffuseColor.rgb *= mix( 0.84 + 0.32 * terrainSample.a, ( 0.48 + 0.66 * terrainSample.b ) * ( 0.8 + 0.4 * terrainSample.a ), terrainRock );`,
+      )
+      .replace(
+        "#include <normal_fragment_begin>",
+        /* glsl */ `#include <normal_fragment_begin>
+        normal = normalize( normal + normalMatrix * terrainBump * ( 2.6 * terrainRock ) );`,
+      );
+  };
+  return material;
+}
+
 export function createIslandVisual(initial: Island, initialHealth: Health, assets: RenderAssets): IslandVisual {
   const group = new THREE.Group();
   group.name = `island:${initial.id}`;
   const terrain = new THREE.Mesh(buildTerrain(initial), assets.terrainMaterial);
+  terrain.castShadow = true;
   terrain.receiveShadow = true;
+  terrain.layers.enable(SOLID_LAYER);
   // A band of colour just under the grass: it shows all the way round the shore of an island that needs attention.
   const halo = new THREE.Mesh(assets.discGeometry, assets.haloMaterials.bad);
   halo.position.y = -0.3;

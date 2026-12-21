@@ -50,15 +50,36 @@ new `CityModel` to one layer per kind of thing.
 | --- | --- |
 | `kit.ts`, `assets.ts` | The model kit split into parts (geometry + material) per model, and every shared material and texture. Colours come from `shared/palette.ts`. |
 | `batch.ts` | `ModelBatch`: one instanced mesh per model part, refilled on every update, with per-instance colour and picking. Everything that repeats goes through it, so the number of draw calls depends on the kinds of thing in the world, not on how many there are. |
-| `islands.ts` | Terrain (vertex-coloured grass, shore, rock) and the health glow around the shore. |
+| `islands.ts` | Terrain: a flat grass top over a cliff whose boulders are real geometry (a fine grid displaced by a seeded boulder field), its material (vertex colours, plus a relief texture projected along all three axes), and the health glow around the shore. |
 | `districts.ts`, `towers.ts`, `creatures.ts`, `scenery.ts`, `bridges.ts` | Town halls, plazas, nurseries, footpaths; pipeline towers with their status paint, glow and failing beam; pull requests; trees, rocks, bushes, flowers; bridges. |
-| `effects.ts`, `sky.ts`, `water.ts`, `waterfalls.ts` | Incident effects, clouds, waterfalls. |
+| `grass.ts` | The lawn: one tuft repeated over every island's open ground, one draw per island, shown only when zoomed in. |
+| `effects.ts`, `sky.ts`, `water.ts`, `waterfalls.ts`, `spray.ts` | Incident effects; the backdrop, the clouds and the sky as an environment map; waterfalls (which edges get one, their ribbons, pool and rock ledge, the flow-map water material); mist and spray as soft particles. |
+| `shading.ts`, `textures.ts` | What every material shares: soft sun shadows, haze by height, the film curve and the wind. The first three replace shader chunks of three.js, once, so no material has to be touched. And the textures computed at start-up (rock relief, water noise, flow map). |
+| `pipeline.ts`, `godrays.ts` | How a frame is put together, below. |
 | `camera.ts` | `CameraRig`: the orthographic camera, ground ↔ screen mapping, pan and zoom limits, and the pose that frames a set of islands inside the part of the view the panels leave free. |
 | `overlay.ts` | Nameplates, tower names and project titles as DOM elements over the canvas, so text stays sharp and the same size at every zoom. It decides what to show at each zoom level and hides plates that would overlap. |
 
+A frame is drawn in three steps. Everything solid is drawn once into a picture
+of depths and surface directions. The world is then drawn in high dynamic
+range, where a lamp can be many times brighter than white; mist reads the
+depths to fade into the rock behind it. Last come the passes over that
+picture, in order: ambient occlusion (`GTAOPass`, from the depths and
+directions), light through the air (`godrays.ts`, which walks each line of
+sight through the sun's shadow map), and bloom round whatever is brighter than
+white. The renderer ends by folding the range onto the screen with the film
+curve. The sun's shadow map is only redrawn when the view or the data changes.
+
+Day and night are one number, from 0 to 1, that `WorldRenderer` moves towards
+whichever was asked for. From it come the sun's colour and strength, the sky's
+share of the light, the exposure and the bloom. Shaders need it too (the
+backdrop and the haze change colour), and three.js already hands every
+material the scene fog's settings: the number is kept in `scene.fog.near`,
+which reaches the built-in materials as `fogNear` with nothing to patch, and
+the hand-written shaders are given a uniform of the same name.
+
 The HUD never reaches into the scene: it calls `WorldView` (`select`,
-`focusOn`, `fit`, `zoomBy`, `setInsets`) and listens for `onPick` and
-`onHover`.
+`focusOn`, `fit`, `zoomBy`, `setInsets`, `setNight`) and listens for `onPick`
+and `onHover`.
 
 ## Add a data source
 
@@ -83,7 +104,8 @@ The HUD never reaches into the scene: it calls `WorldView` (`select`,
 
 1. Build it in `art/blender/models_*.py` from the `kitlib.py` primitives and
    register it in `build_kit.py`. Use the materials named `Accent`, `Status`,
-   `Beacon` and `Body` for the parts the app recolours.
+   `Beacon` and `Body` for the parts the app recolours. A material that shines
+   only glows in the world when its strength is well over 2 (see `EMISSIVE`).
 2. Add its name to `KIT_MODELS` in `src/render/kit.ts` and draw it from a layer
    through a `ModelBatch`.
 3. `npm run models` rebuilds the kit and refuses a model that does not fit.

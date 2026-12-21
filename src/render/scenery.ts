@@ -49,6 +49,11 @@ const KINDS: Record<SceneryKind, KindRules> = {
 };
 const KIND_ORDER: readonly SceneryKind[] = ["tree", "rock", "bush", "flowers"];
 
+/** What kind of thing a scenery model is. */
+export function sceneryKind(model: SceneryModel): SceneryKind {
+  return KIND_ORDER.find((kind) => KINDS[kind].models.includes(model)) ?? "rock";
+}
+
 /** Scenery items per square unit of island. */
 const DENSITY = 0.115;
 const HQ_CLEARANCE = 2.1;

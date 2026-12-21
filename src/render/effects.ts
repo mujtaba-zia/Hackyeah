@@ -3,6 +3,7 @@ import { fromScreenAxes } from "../../shared/geometry";
 import type { EffectKind, Incident, Vec2 } from "../../shared/types";
 import type { RenderAssets } from "./assets";
 import { hashString, seededRange } from "./hash";
+import { SOLID_LAYER, dimByNight } from "./shading";
 
 /** Where a district's plaza is, or null when the district is not in the world. */
 export type EffectLocator = (districtId: string) => Vec2 | null;
@@ -39,7 +40,9 @@ function incidentSignature(incident: Incident): string {
 }
 
 function puffMaterial(assets: RenderAssets, colour: number, opacity: number): THREE.SpriteMaterial {
-  return new THREE.SpriteMaterial({ map: assets.softTexture, color: colour, transparent: true, opacity, depthWrite: false });
+  const material = new THREE.SpriteMaterial({ map: assets.softTexture, color: colour, transparent: true, opacity, depthWrite: false });
+  dimByNight(material);
+  return material;
 }
 
 // Fire, smoke and the crowd ring stand where the incident says to look: the
@@ -51,8 +54,9 @@ function createFire(incident: Incident, assets: RenderAssets): EffectVisual {
   const seed = hashString(incident.id);
   const phase = seededRange(seed, 80, 0, Math.PI * 2);
   const flameGeometry = new THREE.ConeGeometry(0.3, 1.1, 5);
+  // Several times brighter than white, so the flames glow.
   const flameMaterials = [0xff6d2f, 0xffc454].map(
-    (color) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.92, toneMapped: false }),
+    (color) => new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(3.4), transparent: true, opacity: 0.92 }),
   );
   const flames: THREE.Mesh[] = [];
   for (let index = 0; index < 7; index += 1) {
@@ -121,7 +125,7 @@ function createCrowd(incident: Incident): EffectVisual {
   // A ring round the plaza: the review queue is the crowd of creatures inside it.
   const ring = new THREE.Mesh(
     new THREE.TorusGeometry(3.1, 0.09, 6, 40),
-    new THREE.MeshBasicMaterial({ color: 0xffcf68, transparent: true, opacity: 0.9, toneMapped: false }),
+    new THREE.MeshBasicMaterial({ color: 0xffcf68, transparent: true, opacity: 0.9 }),
   );
   ring.rotation.x = Math.PI * 0.5;
   group.add(ring);
@@ -156,6 +160,7 @@ function createStorm(incident: Incident, locator: EffectLocator): EffectVisual {
   const cloudGeometry = new THREE.DodecahedronGeometry(0.9, 0);
   const cloudMaterial = new THREE.MeshStandardMaterial({ color: 0x3a4256, flatShading: true, roughness: 1, transparent: true, opacity: 0.88 });
   const rainMaterial = new THREE.LineBasicMaterial({ color: 0x8fd4ff, transparent: true, opacity: 0.78 });
+  dimByNight(rainMaterial);
   const clouds: { mesh: THREE.Mesh; height: number }[] = [];
   const rain: THREE.LineSegments[] = [];
 
@@ -215,6 +220,7 @@ function createGiant(incident: Incident, locator: EffectLocator, assets: RenderA
   for (const part of assets.kit.parts("giant")) {
     const mesh = new THREE.Mesh(part.geometry, part.material);
     mesh.castShadow = true;
+    mesh.layers.enable(SOLID_LAYER);
     group.add(mesh);
   }
   return {

@@ -141,22 +141,52 @@ Incidents are sorted critical → error → warning, then by title. Incident ids
   camera. Flying to a district frames its island; a tower or a pull request zooms in closer.
 - **Scale.** Everything that repeats (towers, trees, creatures, bridges, plazas) is drawn instanced,
   one batch per model part, so draw calls do not grow with the size of the estate. There are no
-  per-tower lights; lights that glow are additive sprites.
-- **Floating islands**: a round grassy top with a sandy shore and an irregular rocky underside that
-  tapers to a point. Outline and rock depth are seeded per island.
+  per-tower lights: a light is a surface brighter than white with an additive sprite round it.
+- **Light.** One sun, front-left, and the sky. The sky lights every surface from all round (an
+  environment map made from the sky's own colours), so shadows are blue, not black. The sun's
+  shadows are soft, and softer the further they fall (percentage-closer soft shadows): crisp at a
+  tower's foot, blurred at the far end. Corners and crevices darken a little (ambient occlusion).
+  The picture is drawn in high dynamic range and folded onto the screen with a film curve that
+  works on brightness alone, so a status colour keeps its hue everywhere. Whatever is well
+  brighter than white (lamps, lit windows, tower lights, embers, the colossus's eyes) glows
+  (bloom); a sunlit wall or the sky never does.
+- **Day and night.** A view control switches between them; the world starts by day, and the choice
+  lasts until the page is reloaded. Night falls in about a second and a half (at once under
+  reduced motion). By night the sun is a dim blue moon in the same place, so shadows lie where
+  they did; the sky all but stops lighting the world; the backdrop, the haze and the clouds go
+  dark, and stars come out. Water, mist, smoke and rain dim with them. Nothing that shines
+  changes: lamps, windows, tower lights, health glows, beams and flames keep their colours, and
+  glow more widely.
+- **Air.** Haze thickens with depth: none to speak of on the grass, an island's rock tip half
+  hidden, everything gone a little below. Things fade into the backdrop's own colours. Haze and a
+  little dust over the islands glow where the sun reaches them and stay dark in shadow, so an
+  island's or a tower's shadow shows as a shaft through the air (volumetric light).
+- **Floating islands**: a round grassy top with a lighter lip, a hem of turf, and under it a cliff
+  of earth and boulders tapering to a point. The boulders are geometry (a fine grid pushed in and
+  out by a seeded boulder field), with cracks and grain from a relief texture projected along all
+  three axes so it never stretches. Outline, rock depth and boulders are seeded per island.
 - **Health glow**: a band around a district's shore, amber for `warn` and red for `bad`, strongest
   when zoomed out. Healthy islands have none, so trouble stands out.
 - **Sky**: vertical gradient background with drifting clouds **below** the islands (decorative, not pickable).
-- **Waterfalls**: at most 3 in the world, falling off camera-facing exterior island edges
-  that are not blocked by a bridge. Animated with a single time uniform. Mist at the base.
+- **Waterfalls**: three in the world, or one for every four islands when that is more, on
+  camera-facing exterior island edges that are not blocked by a bridge. Each wells up on the
+  grass, pours over the lip into a pool on a rock ledge, and spills from the pool into the open
+  air, thinning out. The water is a noise texture carried along a flow map, so it runs down the
+  fall, churns in the pool and never smears. Mist rises off the pool, drops are thrown up where
+  the fall lands, and a veil hangs where the second fall gives out: soft particles, which fade
+  into the rock behind them instead of being cut by it. All animated from one time uniform.
 - **Models**: every building, creature and piece of scenery is a real low-poly model, built
   from Blender Python scripts in `art/blender/` and exported to `public/models/kit.glb`
   (`npm run models`). The app ships the exported kit, so Blender is only needed to change it.
   Materials named `Accent`, `Status`, `Beacon` and `Body` are recoloured at runtime. The build
   refuses a model that would not fit: a tower wider than its spot, a stage whose height does not
   tell it from the others, a missing recoloured material.
-- **Scenery**: pine, round and birch trees, mossy boulders, bushes and flower patches on free
-  ground (instanced), seeded. Nothing tall grows between the camera and the plaza.
+- **Scenery**: pine, round and birch trees with branching trunks, mossy boulders, bushes and
+  flower patches on free ground (instanced), seeded. Nothing tall grows between the camera and the
+  plaza. Trees, bushes and flowers lean and flutter in a wind that crosses the world in gusts.
+- **Grass**: a lawn of instanced tufts on every island's open ground, clear of buildings, the
+  plaza, the nursery, footpaths, boulders and springs, swaying in the same wind. It grows in as
+  the view zooms in and is not drawn from further out, where blades would be smaller than a pixel.
 - **HQ**: a timber-framed town hall with a shingled roof and a stone corner tower; the spire,
   banner and flag take the district's health colour. The outskirts island has a small waystation
   instead.
@@ -192,7 +222,7 @@ Incidents are sorted critical → error → warning, then by title. Incident ids
     pipeline's kind, status and when it last ran; a pull request's number, title, state and author.
 - One palette (`shared/palette.ts`) colours both the world and the HUD, so a status is the same
   colour on a tower, a pip, a chip and in the legend.
-- `prefers-reduced-motion`: freeze all ambient animation (clouds, water, wandering, particles).
+- `prefers-reduced-motion`: freeze all ambient animation (clouds, water, wind, wandering, particles).
 - If WebGL is unavailable the canvas hides and the HUD keeps working.
 
 ## HUD
@@ -230,8 +260,9 @@ Incidents are sorted critical → error → warning, then by title. Incident ids
   poll interval, "Refresh now".
 - **Mock lab** (mock provider only): set any pipeline's latest result, add a PR/draft, a CI pipeline
   or a release to a repo, age every PR by N days, reset scenario.
-- **View controls** (bottom right): zoom in, zoom out, show everything, and a card listing the
-  mouse and keyboard controls.
+- **View controls** (bottom right): zoom in, zoom out, show everything, switch between day and
+  night (a moon by day, a sun by night: the button shows what pressing it brings), and a card
+  listing the mouse and keyboard controls.
 - The top bar wraps onto more rows in a narrow window, and the panels start below wherever it ends.
   On a narrow screen the lists become a sheet at the bottom and the other panels sit above it; the
   world is then framed in the band between the top bar and the sheet.
